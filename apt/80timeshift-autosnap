@@ -1,0 +1,5 @@
+// Take a timeshift snapshot before any apt run that upgrades everything or touches
+// kernel / nvidia / grub / systemd / libc6 / initramfs packages. Throttled to one per 5 minutes.
+DPkg::Pre-Invoke {
+   "/usr/local/sbin/apt-autosnap-critical || true";
+};

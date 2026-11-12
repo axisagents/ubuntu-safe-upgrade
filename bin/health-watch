@@ -1,0 +1,59 @@
+#!/bin/bash
+# health-watch — daily drift detector. Runs preflight (as root, from health-watch.timer),
+# logs the result, and alerts when something that was fine is no longer fine.
+# Settings: /etc/safe-upgrade.conf (or $SAFE_UPGRADE_CONF).
+
+set -u
+LOG=${HEALTH_WATCH_LOG:-/var/log/health-watch.log}
+STATUS_FILE=${HEALTH_WATCH_STATUS:-/var/lib/health-watch/status}
+mkdir -p "$(dirname "$STATUS_FILE")"
+
+NOTIFY_DESKTOP=1
+NOTIFY_CMD=""
+CONF=${SAFE_UPGRADE_CONF:-/etc/safe-upgrade.conf}
+# shellcheck source=/dev/null
+[ -f "$CONF" ] && . "$CONF"
+
+PREFLIGHT="$(dirname "$(readlink -f "$0")")/preflight"
+[ -x "$PREFLIGHT" ] || PREFLIGHT=$(command -v preflight)
+
+TS=$(date -Iseconds)
+RESULT=$("$PREFLIGHT" 2>&1)
+EXIT=$?
+CLEAN=$(echo "$RESULT" | sed 's/\x1b\[[0-9;]*m//g')
+
+{
+    echo "ts=$TS"
+    echo "exit=$EXIT"
+    echo "$CLEAN" | grep -E '^[[:space:]]+[✓✗!]'
+    echo "summary:"
+    echo "$CLEAN" | grep -E '^preflight (OK|FAILED)'
+} > "$STATUS_FILE"
+
+if [ "$EXIT" -eq 0 ]; then
+    echo "$TS OK" >> "$LOG"
+    exit 0
+fi
+
+echo "$TS FAIL" >> "$LOG"
+echo "$CLEAN" >> "$LOG"
+
+# Desktop alert to every user with a graphical session.
+if [ "$NOTIFY_DESKTOP" = "1" ] && command -v loginctl >/dev/null 2>&1; then
+    loginctl list-sessions --no-legend 2>/dev/null | awk '{print $1}' | while read -r sid; do
+        [ "$(loginctl show-session "$sid" -p Type --value 2>/dev/null)" = "x11" ] || \
+        [ "$(loginctl show-session "$sid" -p Type --value 2>/dev/null)" = "wayland" ] || continue
+        user=$(loginctl show-session "$sid" -p Name --value)
+        uid=$(id -u "$user" 2>/dev/null) || continue
+        [ -S "/run/user/$uid/bus" ] || continue
+        runuser -u "$user" -- env DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
+            notify-send -u critical -i dialog-error "System health: drift detected" \
+            "preflight failed — see $LOG" 2>/dev/null || true
+    done
+fi
+
+# Optional extra channel (mail, a chat webhook script, ...). The report goes in on stdin.
+if [ -n "$NOTIFY_CMD" ]; then
+    echo "$CLEAN" | sh -c "$NOTIFY_CMD" >> "$LOG" 2>&1 || echo "$TS NOTIFY_CMD failed" >> "$LOG"
+fi
+exit 0

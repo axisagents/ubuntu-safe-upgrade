@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="432" viewBox="0 0 980 432">
+<rect width="980" height="432" rx="10" fill="#16181d"/>
+<circle cx="24" cy="22" r="6" fill="#f2665c"/><circle cx="44" cy="22" r="6" fill="#e5c04a"/><circle cx="64" cy="22" r="6" fill="#4ec970"/>
+<g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="14" fill="#d6d9df">
+<text x="22" y="62" xml:space="preserve" fill="#7fb4ff">preflight @ 2026-05-04T15:42:07+00:00  kernel: 6.14.0-27-generic  config: /etc/safe-upgrade.conf</text>
+<text x="22" y="84" xml:space="preserve"></text>
+<text x="22" y="106" xml:space="preserve" fill="#f2665c">  ✗ nvidia-driver branches installed: 2 (nvidia-driver-550 nvidia-driver-580)</text>
+<text x="22" y="128" xml:space="preserve" fill="#f2665c">  ✗ split-modules kernel: WiFi driver iwlwifi missing for 7.0.0-14-generic</text>
+<text x="22" y="150" xml:space="preserve" fill="#4ec970">  ✓ linux-modules-nvidia for 6.14.0-27-generic installed</text>
+<text x="22" y="172" xml:space="preserve" fill="#4ec970">  ✓ /boot/vmlinuz-6.14.0-27-generic present</text>
+<text x="22" y="194" xml:space="preserve" fill="#f2665c">  ✗ no timeshift snapshots found</text>
+<text x="22" y="216" xml:space="preserve" fill="#f2665c">  ✗ /etc/apt/preferences.d/nvidia-pin missing</text>
+<text x="22" y="238" xml:space="preserve" fill="#e5c04a">  ! pending kernel/module upgrades — review before reboot:</text>
+<text x="22" y="260" xml:space="preserve">      linux-image-7.0.0-14-generic linux-modules-nvidia-580-7.0.0-14-generic</text>
+<text x="22" y="282" xml:space="preserve" fill="#4ec970">  ✓ network connected (wlan0:connected)</text>
+<text x="22" y="304" xml:space="preserve" fill="#4ec970">  ✓ root free: 31GB</text>
+<text x="22" y="326" xml:space="preserve" fill="#4ec970">  ✓ GPU temp 44°C</text>
+<text x="22" y="348" xml:space="preserve" fill="#f2665c">  ✗ apt-daily-upgrade.timer: enabled</text>
+<text x="22" y="370" xml:space="preserve"></text>
+<text x="22" y="392" xml:space="preserve" fill="#f2665c">preflight FAILED — 5 blocker(s)</text>
+</g></svg>

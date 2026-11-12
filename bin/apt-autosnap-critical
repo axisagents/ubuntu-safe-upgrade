@@ -1,0 +1,64 @@
+#!/bin/bash
+# apt-autosnap-critical — timeshift snapshot before risky apt operations.
+# Called from apt/80timeshift-autosnap (DPkg::Pre-Invoke). Installed to /usr/local/sbin.
+# Detection: scan parent apt's cmdline.
+# - For full-upgrade / upgrade / dist-upgrade: ALWAYS snapshot (package list isn't on cmdline).
+# - For install / remove / purge: snapshot only if cmdline mentions kernel/nvidia/grub/systemd/libc6/initramfs.
+# - Skips simulate / dry-run.
+# Throttled to one snapshot per 5 minutes.
+
+set -u
+LOG=/var/log/apt-autosnap.log
+PATTERN='linux-image|linux-modules|linux-headers|nvidia-driver|nvidia-dkms|libnvidia|linux-modules-nvidia|grub|^systemd|^libc6|initramfs-tools'
+
+# Walk up the process tree to find the apt invocation.
+PID=$PPID
+ARGV=""
+for _ in 1 2 3 4 5; do
+    [ -z "$PID" ] || [ "$PID" = "0" ] && break
+    CMD=$(tr '\0' ' ' < "/proc/$PID/cmdline" 2>/dev/null || true)
+    case "$CMD" in
+        *apt*install*|*apt*full-upgrade*|*apt*upgrade*|*apt*dist-upgrade*|*apt-get*install*|*apt-get*full-upgrade*|*apt-get*upgrade*|*apt-get*dist-upgrade*|*apt*remove*|*apt*purge*|*apt-get*remove*|*apt-get*purge*|*apt-get*autoremove*|*apt*autoremove*)
+            ARGV="$CMD"
+            break
+            ;;
+    esac
+    PID=$(awk '/^PPid:/{print $2}' "/proc/$PID/status" 2>/dev/null || echo "")
+done
+
+[ -z "$ARGV" ] && exit 0
+
+# Skip simulate.
+case "$ARGV" in
+    *' -s '*|*' --simulate '*|*' --dry-run '*|*' --no-act '*) exit 0 ;;
+esac
+
+# Decide if this is a "blanket" operation (always snapshot) or "named" (check pattern).
+BLANKET=false
+case "$ARGV" in
+    *full-upgrade*|*' upgrade'*|*' upgrade '*|*dist-upgrade*|*autoremove*) BLANKET=true ;;
+esac
+
+if ! $BLANKET; then
+    if ! echo "$ARGV" | grep -Eq "$PATTERN"; then
+        exit 0
+    fi
+fi
+
+# Throttle: skip if snapshot taken in last 5 minutes.
+TS=$(date -Iseconds)
+LAST=$(timeshift --list 2>/dev/null | awk '/_/{print $3}' | tail -1)
+if [ -n "$LAST" ]; then
+    NOW=$(date +%s)
+    LAST_EPOCH=$(date -d "$(echo "$LAST" | sed 's/_/ /;s/-/:/3;s/-/:/3')" +%s 2>/dev/null || echo 0)
+    if [ "$LAST_EPOCH" -gt 0 ] && [ $((NOW - LAST_EPOCH)) -lt 300 ]; then
+        echo "$TS skip-throttle (last $LAST)" >> "$LOG"
+        exit 0
+    fi
+fi
+
+REASON=$( $BLANKET && echo "blanket" || echo "named-critical" )
+echo "$TS START [$REASON] argv: $(echo "$ARGV" | head -c 300)" >> "$LOG"
+timeshift --create --rsync --comments "pre-apt $TS" --tags D >> "$LOG" 2>&1 || echo "$TS FAILED" >> "$LOG"
+echo "$TS END" >> "$LOG"
+exit 0

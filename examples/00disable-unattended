@@ -1,0 +1,5 @@
+// Keep unattended upgrades off even if a package reinstalls unattended-upgrades
+// and its 20auto-upgrades file. "00" sorts first; put it in /etc/apt/apt.conf.d/.
+// Note: later files can still override it, so preflight checks the effective value too.
+APT::Periodic::Unattended-Upgrade "0";
+APT::Periodic::Download-Upgradeable-Packages "0";

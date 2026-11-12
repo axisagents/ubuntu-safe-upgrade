@@ -1,0 +1,206 @@
+#!/bin/bash
+# preflight — pre-reboot / pre-upgrade safety check for Ubuntu (NVIDIA-aware).
+# Exits 0 if all checks pass. Exits 1 with a clear failure list if anything is wrong.
+# Settings: /etc/safe-upgrade.conf (or $SAFE_UPGRADE_CONF). Every check can be switched off there.
+
+set -u
+RED=$'\033[31m'; GRN=$'\033[32m'; YEL=$'\033[33m'; RST=$'\033[0m'
+[ -t 1 ] || { RED=; GRN=; YEL=; RST=; }
+fails=()
+warns=()
+
+ok()   { printf "  ${GRN}✓${RST} %s\n" "$1"; }
+fail() { printf "  ${RED}✗${RST} %s\n" "$1"; fails+=("$1"); }
+warn() { printf "  ${YEL}!${RST} %s\n" "$1"; warns+=("$1"); }
+on()   { [ "${!1:-0}" = "1" ]; }
+
+# Defaults (same as etc/safe-upgrade.conf), then the config file on top.
+CHECK_NVIDIA_SINGLE_BRANCH=1; CHECK_NVIDIA_KMOD=1; CHECK_NVIDIA_PIN=1; NVIDIA_PIN_FILE=/etc/apt/preferences.d/nvidia-pin
+CHECK_GPU=1; GPU_TEMP_WARN=85
+CHECK_KERNEL_MODULES=1; CHECK_BOOT_IMAGE=1; CHECK_PENDING_KERNEL=1; CHECK_HELD_PACKAGES=1; HELD_PACKAGES=""
+CHECK_SNAPSHOT=1; SNAPSHOT_MAX_AGE_DAYS=7
+CHECK_NO_AUTO_UPGRADES=1; AUTO_UPGRADE_LOCK_FILE=/etc/apt/apt.conf.d/00disable-unattended
+CHECK_NETWORK=1; CHECK_DISK=1; DISK_WARN_GB=10; DISK_FAIL_GB=4
+CHECK_FIREWALL=0; CHECK_CPU_GOVERNOR=0; CPU_GOVERNOR=powersave
+
+CONF=${SAFE_UPGRADE_CONF:-/etc/safe-upgrade.conf}
+if [ -f "$CONF" ]; then
+    # The config is sourced as code: as root, refuse one that someone else could have edited.
+    if [ "$(id -u)" = 0 ] && { [ "$(stat -c %u "$CONF")" != 0 ] || [ -n "$(find "$CONF" -perm /022)" ]; }; then
+        echo "refusing $CONF: must be owned by root and not group/world-writable" >&2; exit 2
+    fi
+    # shellcheck source=/dev/null
+    . "$CONF"
+fi
+
+# Root-only reads: run directly as root, else try passwordless sudo.
+asroot() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo -n "$@"; fi; }
+
+KVER=$(uname -r)
+echo "preflight @ $(date -Iseconds)  kernel: $KVER  config: $([ -f "$CONF" ] && echo "$CONF" || echo "built-in defaults")"
+echo
+
+NV_PKGS=$(dpkg -l 2>/dev/null | awk '/^ii  nvidia-driver-[0-9]/{print $2}')
+NV=$(printf '%s' "$NV_PKGS" | grep -c . || true)
+
+# 1. Single NVIDIA driver branch. Two branches side by side was half of the original crash.
+if on CHECK_NVIDIA_SINGLE_BRANCH && [ "$NV" -ge 1 ]; then
+    if [ "$NV" -eq 1 ]; then ok "nvidia-driver branches installed: 1 ($NV_PKGS)"
+    else fail "nvidia-driver branches installed: $NV ($(echo $NV_PKGS)) — must be 1"; fi
+fi
+
+# 2. Extra/WiFi modules available for the running kernel.
+#    Older Ubuntu kernels ship one linux-modules-extra-<kver>. Newer ones split it into per-driver
+#    packages and fold common drivers into linux-modules-<kver>. The real invariant is
+#    "the WiFi driver module exists for this kernel", not "a package with this exact name is installed".
+if on CHECK_KERNEL_MODULES; then
+    WIFI_SYS=$(ls -d /sys/class/net/*/wireless 2>/dev/null | head -1)
+    WIFI_DRV=""
+    [ -n "$WIFI_SYS" ] && WIFI_DRV=$(basename "$(readlink -f "${WIFI_SYS%/wireless}/device/driver" 2>/dev/null)" 2>/dev/null)
+    if dpkg -l "linux-modules-extra-$KVER" 2>/dev/null | grep -q '^ii'; then
+        ok "linux-modules-extra-$KVER installed"
+    elif apt-cache policy "linux-modules-extra-$KVER" 2>/dev/null | grep -qE 'Candidate: [0-9]'; then
+        fail "linux-modules-extra-$KVER MISSING — WiFi/extra modules not available"
+    elif [ -z "$WIFI_DRV" ]; then
+        warn "no linux-modules-extra-$KVER in archive (split-modules kernel) and no wireless interface to verify"
+    elif modinfo -k "$KVER" "$WIFI_DRV" >/dev/null 2>&1; then
+        ok "split-modules kernel: WiFi driver $WIFI_DRV present for $KVER"
+    else
+        fail "WiFi driver $WIFI_DRV NOT available for $KVER — WiFi will break after reboot"
+    fi
+fi
+
+# 3. linux-modules-nvidia for the running kernel.
+if on CHECK_NVIDIA_KMOD && [ "$NV" -ge 1 ]; then
+    if dpkg -l 2>/dev/null | grep -q "^ii  linux-modules-nvidia-.*-$KVER"; then
+        ok "linux-modules-nvidia for $KVER installed"
+    elif dpkg -l 2>/dev/null | grep -q '^ii  nvidia-dkms-'; then
+        if modinfo -k "$KVER" nvidia >/dev/null 2>&1; then ok "nvidia module (DKMS) built for $KVER"
+        else fail "nvidia DKMS module NOT built for $KVER — GPU won't work after reboot"; fi
+    else
+        fail "linux-modules-nvidia for $KVER MISSING — GPU won't work after reboot"
+    fi
+fi
+
+# 4. Fallback packages on hold, so apt autoremove can't drop them.
+if on CHECK_HELD_PACKAGES && [ -n "$HELD_PACKAGES" ]; then
+    HOLDS=$(apt-mark showhold 2>/dev/null)
+    for pkg in $HELD_PACKAGES; do
+        if echo "$HOLDS" | grep -qx "$pkg"; then ok "hold: $pkg"
+        else warn "hold MISSING: $pkg (apt autoremove could drop it)"; fi
+    done
+fi
+
+# 5. Running kernel image present in /boot.
+if on CHECK_BOOT_IMAGE; then
+    if [ -f "/boot/vmlinuz-$KVER" ]; then ok "/boot/vmlinuz-$KVER present"
+    else fail "/boot/vmlinuz-$KVER MISSING — boot will fail on reboot"; fi
+fi
+
+# 6. Last timeshift snapshot age.
+if on CHECK_SNAPSHOT; then
+    if ! command -v timeshift >/dev/null 2>&1; then
+        fail "timeshift not installed — no rollback point (apt install timeshift, or set CHECK_SNAPSHOT=0)"
+    elif [ "$(id -u)" != 0 ] && ! sudo -n true 2>/dev/null; then
+        warn "cannot list timeshift snapshots (run as root or with passwordless sudo)"
+    else
+        # timeshift --list exits non-zero when there are no snapshots, so read the output, not the status.
+        LAST=$(asroot timeshift --list 2>/dev/null | awk '/_/{print $3}' | tail -1)
+        if [ -n "$LAST" ]; then
+            LAST_EPOCH=$(date -d "$(echo "$LAST" | sed 's/_/ /;s/-/:/3;s/-/:/3')" +%s 2>/dev/null || echo 0)
+            AGE_DAYS=$(( ( $(date +%s) - LAST_EPOCH ) / 86400 ))
+            if [ "$AGE_DAYS" -le "$SNAPSHOT_MAX_AGE_DAYS" ]; then ok "last snapshot: $LAST (${AGE_DAYS}d ago)"
+            else warn "last snapshot: $LAST (${AGE_DAYS}d ago — older than ${SNAPSHOT_MAX_AGE_DAYS}d)"; fi
+        else
+            fail "no timeshift snapshots found"
+        fi
+    fi
+fi
+
+# 7. Firewall.
+if on CHECK_FIREWALL; then
+    if asroot ufw status 2>/dev/null | grep -q "Status: active"; then ok "ufw active"
+    else warn "ufw inactive or unreadable (recommended: deny incoming, allow outgoing, enable)"; fi
+fi
+
+# 8. Apt pin that keeps a second NVIDIA branch out.
+if on CHECK_NVIDIA_PIN && [ "$NV" -ge 1 ]; then
+    if [ -f "$NVIDIA_PIN_FILE" ]; then ok "$NVIDIA_PIN_FILE present"
+    else fail "nvidia pin $NVIDIA_PIN_FILE MISSING — a second branch can sneak back in"; fi
+fi
+
+# 9. Pending kernel upgrades.
+if on CHECK_PENDING_KERNEL; then
+    PENDING=$(apt list --upgradable 2>/dev/null | grep -E '^(linux-image|linux-modules|linux-headers)' | head -5)
+    if [ -n "$PENDING" ]; then
+        warn "pending kernel/module upgrades — review before reboot:"
+        echo "$PENDING" | sed 's/^/      /'
+    fi
+fi
+
+# 10. Network: at least one connection up.
+if on CHECK_NETWORK; then
+    if command -v nmcli >/dev/null 2>&1 && nmcli -t -f STATE general 2>/dev/null | grep -q '^connected'; then
+        ok "network connected ($(nmcli -t -f DEVICE,STATE device | grep ':connected' | head -3 | tr '\n' ' '))"
+    elif ip route get 1.1.1.1 >/dev/null 2>&1; then
+        ok "network: default route present"
+    else
+        fail "no network connected — recovery from a bad reboot will be hard"
+    fi
+fi
+
+# 11. Disk space on /.
+if on CHECK_DISK; then
+    ROOTFREE_GB=$(( $(df --output=avail / | tail -1) / 1024 / 1024 ))
+    if [ "$ROOTFREE_GB" -ge "$DISK_WARN_GB" ]; then ok "root free: ${ROOTFREE_GB}GB"
+    elif [ "$ROOTFREE_GB" -ge "$DISK_FAIL_GB" ]; then warn "root free: ${ROOTFREE_GB}GB (below ${DISK_WARN_GB}GB)"
+    else fail "root free: ${ROOTFREE_GB}GB (below ${DISK_FAIL_GB}GB — apt may fail)"; fi
+fi
+
+# 12. GPU loaded and temperature.
+if on CHECK_GPU && [ "$NV" -ge 1 ] && command -v nvidia-smi >/dev/null 2>&1; then
+    if T=$(nvidia-smi --query-gpu=temperature.gpu --format=csv,noheader,nounits 2>/dev/null | head -1) && [ -n "$T" ]; then
+        if [ "$T" -lt "$GPU_TEMP_WARN" ]; then ok "GPU temp ${T}°C"
+        else warn "GPU temp ${T}°C — running hot"; fi
+    else
+        fail "nvidia-smi failed — driver mismatch or GPU not loaded"
+    fi
+fi
+
+# 13. Automatic upgrades stay off. A package install can silently bring unattended-upgrades back,
+#     so this checks the effective state, not whether you once turned it off.
+if on CHECK_NO_AUTO_UPGRADES; then
+    APT_TIMER_STATE=$(systemctl is-enabled apt-daily-upgrade.timer 2>/dev/null)
+    [ -z "$APT_TIMER_STATE" ] && APT_TIMER_STATE="missing"
+    case "$APT_TIMER_STATE" in
+        disabled|masked|linked|static|missing|enabled-runtime) ok "apt-daily-upgrade.timer: $APT_TIMER_STATE";;
+        *enabled*) fail "apt-daily-upgrade.timer is $APT_TIMER_STATE (disable it: sudo systemctl disable --now apt-daily-upgrade.timer)";;
+        *) fail "apt-daily-upgrade.timer state unknown: $APT_TIMER_STATE";;
+    esac
+    if apt-config dump 2>/dev/null | grep -E '^APT::Periodic::Unattended-Upgrade ' | grep -q '"0"'; then
+        ok "APT::Periodic::Unattended-Upgrade = \"0\""
+    else
+        fail "APT::Periodic::Unattended-Upgrade != \"0\" (unattended upgrades may run automatically)"
+    fi
+    if [ -n "$AUTO_UPGRADE_LOCK_FILE" ]; then
+        if [ -f "$AUTO_UPGRADE_LOCK_FILE" ]; then ok "$AUTO_UPGRADE_LOCK_FILE present"
+        else warn "$AUTO_UPGRADE_LOCK_FILE MISSING (see examples/00disable-unattended)"; fi
+    fi
+fi
+
+# 14. CPU governor.
+if on CHECK_CPU_GOVERNOR; then
+    GOV=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo "unknown")
+    if [ "$GOV" = "$CPU_GOVERNOR" ]; then ok "cpu governor: $GOV"
+    else warn "cpu governor: $GOV (expected $CPU_GOVERNOR)"; fi
+fi
+
+echo
+if [ ${#fails[@]} -eq 0 ]; then
+    echo "${GRN}preflight OK${RST}  (warnings: ${#warns[@]})"
+    exit 0
+else
+    echo "${RED}preflight FAILED — ${#fails[@]} blocker(s)${RST}"
+    for f in "${fails[@]}"; do echo "    - $f"; done
+    exit 1
+fi

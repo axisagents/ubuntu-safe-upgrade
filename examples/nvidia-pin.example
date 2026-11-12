@@ -1,0 +1,20 @@
+# /etc/apt/preferences.d/nvidia-pin — allow exactly ONE NVIDIA driver branch.
+# Replace 580 with the branch you run (see: dpkg -l | grep nvidia-driver).
+# Then list every other branch below with priority -1 so apt can never install it next to yours.
+# Check the result with: apt-cache policy nvidia-driver-550 nvidia-driver-580
+
+Package: nvidia-driver-580 nvidia-dkms-580 libnvidia-* nvidia-utils-580 linux-modules-nvidia-580-* nvidia-kernel-source-580 nvidia-kernel-common-580 nvidia-compute-utils-580 nvidia-firmware-580*
+Pin: version *
+Pin-Priority: 1001
+
+Package: nvidia-driver-550* nvidia-dkms-550* libnvidia-*-550* nvidia-utils-550* linux-modules-nvidia-550-*
+Pin: release *
+Pin-Priority: -1
+
+Package: nvidia-driver-555* nvidia-driver-560* nvidia-driver-565* nvidia-driver-570* nvidia-driver-575* nvidia-driver-590* nvidia-driver-595* nvidia-driver-server-*
+Pin: release *
+Pin-Priority: -1
+
+Package: linux-modules-nvidia-555-* linux-modules-nvidia-560-* linux-modules-nvidia-565-* linux-modules-nvidia-570-* linux-modules-nvidia-575-* linux-modules-nvidia-590-* linux-modules-nvidia-595-*
+Pin: release *
+Pin-Priority: -1

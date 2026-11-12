@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily system health drift detector (preflight)
+Documentation=https://github.com/axisagents/safe-upgrade
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/health-watch
+Nice=10
+IOSchedulingClass=idle

@@ -1,0 +1,89 @@
+#!/bin/bash
+# safe-upgrade — a careful manual upgrade for Ubuntu. Use it INSTEAD of `sudo apt upgrade`.
+# Wraps apt full-upgrade with: preflight, dry-run review of critical packages, confirmation,
+# a timeshift snapshot, and a post-upgrade preflight.
+# Settings: /etc/safe-upgrade.conf (or $SAFE_UPGRADE_CONF).
+
+set -u
+RED=$'\033[31m'; GRN=$'\033[32m'; YEL=$'\033[33m'; CYN=$'\033[36m'; RST=$'\033[0m'
+
+SNAPSHOT_REQUIRED=1
+CRITICAL_PACKAGES='linux-(image|modules|modules-extra|modules-nvidia|headers)|nvidia-driver|libnvidia-|grub|systemd|libc6|initramfs-tools'
+CONF=${SAFE_UPGRADE_CONF:-/etc/safe-upgrade.conf}
+# shellcheck source=/dev/null
+[ -f "$CONF" ] && . "$CONF"
+
+# preflight next to this script first, then on PATH.
+PREFLIGHT="$(dirname "$(readlink -f "$0")")/preflight"
+[ -x "$PREFLIGHT" ] || PREFLIGHT=$(command -v preflight) || { echo "${RED}preflight not found${RST}"; exit 1; }
+
+confirm() {
+    read -r -p "${YEL}$1 [y/N] ${RST}" reply
+    [[ "$reply" =~ ^[Yy] ]]
+}
+
+echo "${CYN}=== safe-upgrade @ $(date -Iseconds) ===${RST}"
+echo
+
+echo "${CYN}[1/6] Preflight${RST}"
+if ! "$PREFLIGHT"; then
+    echo "${RED}preflight blockers — fix before upgrading${RST}"
+    exit 1
+fi
+echo
+
+echo "${CYN}[2/6] Refreshing apt${RST}"
+sudo apt update
+echo
+
+echo "${CYN}[3/6] Dry-run plan (critical packages highlighted)${RST}"
+PLAN=$(sudo apt-get -s full-upgrade 2>&1)
+echo "$PLAN" | grep -E '^[0-9]+ upgraded' | head -1
+echo
+echo "${YEL}Critical packages in plan:${RST}"
+echo "$PLAN" | grep -E "^Inst ($CRITICAL_PACKAGES)" || echo "  (none — userspace-only upgrade)"
+echo
+echo "${YEL}Removals planned:${RST}"
+echo "$PLAN" | grep -E '^Remv ' || echo "  (none)"
+echo
+
+confirm "Proceed with snapshot + upgrade?" || { echo "aborted"; exit 0; }
+echo
+
+echo "${CYN}[4/6] Pre-upgrade snapshot${RST}"
+if [ "${SKIP_SNAPSHOT:-0}" = "1" ]; then
+    echo "${YEL}SKIP_SNAPSHOT=1 set — proceeding WITHOUT a rollback point${RST}"
+elif ! command -v timeshift >/dev/null 2>&1; then
+    echo "${RED}timeshift not installed — no rollback point${RST}"
+    [ "$SNAPSHOT_REQUIRED" = "1" ] && { echo "    install timeshift, or run once with SKIP_SNAPSHOT=1"; exit 1; }
+elif ! sudo timeshift --create --rsync --comments "safe-upgrade $(date +%Y-%m-%d_%H-%M)" --tags D; then
+    echo "${RED}snapshot FAILED${RST}"
+    echo "    common cause: backup device full. check: df -h; sudo timeshift --list"
+    [ "$SNAPSHOT_REQUIRED" = "1" ] && { echo "    override only if you accept no rollback: SKIP_SNAPSHOT=1 safe-upgrade"; exit 1; }
+fi
+echo
+
+echo "${CYN}[5/6] Running apt full-upgrade${RST}"
+# Keep existing config files on conflicts (confold) so an upgrade can't silently reset your settings.
+sudo DEBIAN_FRONTEND=noninteractive apt-get full-upgrade -y \
+    -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold"
+RC=$?
+echo
+
+echo "${CYN}[6/6] Post-upgrade preflight${RST}"
+if "$PREFLIGHT"; then
+    if [ "$RC" -eq 0 ]; then
+        echo "${GRN}safe-upgrade complete${RST}"
+        if echo "$PLAN" | grep -qE '^Inst (linux-(image|modules)|nvidia-driver|libc6 )'; then
+            echo "${YEL}note: kernel/nvidia/libc6 changed — reboot recommended at the next convenient time${RST}"
+            echo "    run: preflight && sudo reboot"
+        fi
+    else
+        echo "${RED}apt-get full-upgrade exited $RC — read the output above before rebooting${RST}"
+        exit "$RC"
+    fi
+else
+    echo "${RED}post-upgrade preflight FAILED — investigate before reboot${RST}"
+    echo "    rollback: sudo timeshift --restore"
+    exit 1
+fi
