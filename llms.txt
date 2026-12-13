@@ -1,4 +1,4 @@
-# safe-upgrade
+# ubuntu-safe-upgrade
 
 > Bash tools that stop Ubuntu kernel and NVIDIA driver upgrades from breaking a desktop: `preflight` checks before reboot (single NVIDIA branch, WiFi/extra kernel modules present, apt pin, fallback kernel held, timeshift snapshot, auto-upgrades off), `safe-upgrade` wraps `apt full-upgrade` with a dry run, confirmation and snapshot, and `health-watch` re-runs the checks daily to catch drift. Every check is a toggle in /etc/safe-upgrade.conf. MIT.
 

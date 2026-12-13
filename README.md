@@ -1,4 +1,4 @@
-# safe-upgrade
+# ubuntu-safe-upgrade
 
 Upgrade guard rails for Ubuntu desktops, especially ones with an NVIDIA card. Three small bash tools:
 
@@ -48,8 +48,8 @@ The fixes became checks:
 ## Install
 
 ```bash
-git clone https://github.com/axisagents/safe-upgrade
-cd safe-upgrade
+git clone https://github.com/axisagents/ubuntu-safe-upgrade
+cd ubuntu-safe-upgrade
 sudo ./install.sh --timer            # --timer enables the daily health-watch
 sudoedit /etc/safe-upgrade.conf      # switch checks on or off
 preflight

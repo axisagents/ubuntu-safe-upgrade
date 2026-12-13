@@ -1,4 +1,4 @@
-# AGENTS.md — safe-upgrade
+# AGENTS.md — ubuntu-safe-upgrade
 
 Notes for AI coding agents (Claude Code, Codex, Cursor, Hermes, ...) working on or with this repo.
 

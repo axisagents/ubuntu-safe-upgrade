@@ -1,6 +1,6 @@
 [Unit]
 Description=Daily system health drift detector (preflight)
-Documentation=https://github.com/axisagents/safe-upgrade
+Documentation=https://github.com/axisagents/ubuntu-safe-upgrade
 
 [Service]
 Type=oneshot
